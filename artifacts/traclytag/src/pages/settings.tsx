@@ -1,0 +1,264 @@
+import { useState, useEffect, type ReactNode } from "react";
+import { ChevronRight, Info, Lock } from "lucide-react";
+import { useMappingCodeVisibility } from "@/hooks/use-mapping-code-visibility";
+import { useDevOptionsVisibility } from "@/hooks/use-dev-options-visibility";
+import { useDatamatrixUrlMode } from "@/hooks/use-datamatrix-url-mode";
+import { useGetCurrentUser } from "@workspace/api-client-react";
+import { usePackagingHierarchyVisibility } from "@/hooks/use-packaging-hierarchy-visibility";
+import { usePackagingLevelVisibility } from "@/hooks/use-packaging-level-visibility";
+import { useConfirmAlerts } from "@/hooks/useConfirmAlerts";
+import { SelectMenu } from "@/components/ari/pickers";
+import { cn } from "@/lib/utils";
+
+// ---------- v2 presentation helpers (layout only; same settings, hooks and API) ----------
+
+/** "all" = saved on the server (/api/system-config); "me" = saved in this browser only (localStorage). */
+type Scope = "all" | "me";
+
+function Toggle({ id, checked, onChange }: { id: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" id={id} role="switch" aria-checked={checked} className={cn("sw", checked && "on")} onClick={() => onChange(!checked)}>
+      <i />
+    </button>
+  );
+}
+
+function Row({ id, title, desc, scope, control }: { id: string; title: string; desc?: string; scope: Scope; control: ReactNode }) {
+  return (
+    <div className="tgr">
+      <div>
+        <label htmlFor={id}>
+          {title}
+          <span className={cn("scp", scope)}>{scope === "all" ? "All users" : "This browser only"}</span>
+        </label>
+        {desc && <span>{desc}</span>}
+      </div>
+      {control}
+    </div>
+  );
+}
+
+function Group({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <section className="card fs">
+      <div className="fs-h">
+        <span className="fs-n">{n}</span>
+        <div className="fs-t">
+          <h3>{title}</h3>
+        </div>
+      </div>
+      <div className="fs-b sl">{children}</div>
+    </section>
+  );
+}
+
+const CONFIRM_OPTIONS = [1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 time" : `${n} times` }));
+
+export default function Settings() {
+  const { hideMappingCode, toggleVisibility } = useMappingCodeVisibility();
+  const { hideDevOptions, hideSsoOptions, setDevVisibility, setSsoVisibility } = useDevOptionsVisibility();
+  const { datamatrixUrlMode, setUrlMode } = useDatamatrixUrlMode();
+  const { hidePackagingHierarchy, toggleVisibility: togglePackagingHierarchyVisibility } = usePackagingHierarchyVisibility();
+  const { hidePackagingLevel, toggleVisibility: togglePackagingLevelVisibility } = usePackagingLevelVisibility();
+  const { confirmCount, updateConfirmCount } = useConfirmAlerts();
+  const { data: currentUser } = useGetCurrentUser();
+
+  const [enableOtpSystem, setEnableOtpSystem] = useState(true);
+  const [enableCustomerScanOtp, setEnableCustomerScanOtp] = useState(true);
+
+  useEffect(() => {
+    fetch("/api/system-config")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          if (typeof data.enableOtpSystem === "boolean") {
+            setEnableOtpSystem(data.enableOtpSystem);
+          }
+          if (typeof data.enableCustomerScanOtp === "boolean") {
+            setEnableCustomerScanOtp(data.enableCustomerScanOtp);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const toggleOtpSystem = async (enabled: boolean) => {
+    setEnableOtpSystem(enabled);
+    try {
+      await fetch("/api/system-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enableOtpSystem: enabled }),
+      });
+    } catch (err) {
+      // ignore
+    }
+  };
+
+  const toggleCustomerScanOtp = async (enabled: boolean) => {
+    setEnableCustomerScanOtp(enabled);
+    try {
+      await fetch("/api/system-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enableCustomerScanOtp: enabled }),
+      });
+    } catch (err) {
+      // ignore
+    }
+  };
+
+  const [hideRecentSerialization, setHideRecentSerialization] = useState(() => {
+    return localStorage.getItem("traclytag_hide_recent_serialization") === "true";
+  });
+
+  const toggleRecentSerialization = (checked: boolean) => {
+    localStorage.setItem("traclytag_hide_recent_serialization", String(checked));
+    setHideRecentSerialization(checked);
+    window.dispatchEvent(new Event("traclytag_recent_serialization_visibility_changed"));
+  };
+
+  const isSuperMaster = currentUser?.role === "super_master";
+
+  const header = (subtitle: string) => (
+    <header className="ph sticky">
+      <nav className="bc" aria-label="Breadcrumb">
+        <span>Account</span>
+        <ChevronRight />
+        <span>Settings</span>
+      </nav>
+      <div className="ph-r">
+        <div>
+          <h1>Settings</h1>
+          <p>{subtitle}</p>
+        </div>
+      </div>
+    </header>
+  );
+
+  if (!isSuperMaster) {
+    return (
+      <div className="ari-pg sheet-sc">
+        {header("Platform settings.")}
+        <section className="body ent">
+          <div className="empty bx">
+            <div className="ei"><Lock /></div>
+            <p>Only the Super Master can change these settings</p>
+            <span>Ask the ARIONTRA team if something needs to change.</span>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ari-pg sheet-sc">
+      <span className="glow a" aria-hidden="true"></span>
+      <span className="glow b" aria-hidden="true"></span>
+
+      {header("Platform settings. Each change saves straight away.")}
+
+      <section className="body ent">
+        <div className="sgrid">
+          <Group n={1} title="Login page">
+            <Row
+              id="dev-options-toggle"
+              title="Hide developer & demo options"
+              desc="Hides Device Sim, Passkey Sign In, Demo Credentials and SMTP Test on the login page."
+              scope="me"
+              control={<Toggle id="dev-options-toggle" checked={hideDevOptions} onChange={setDevVisibility} />}
+            />
+            <Row
+              id="sso-options-toggle"
+              title="Hide Microsoft & GitHub sign-in"
+              desc="Hides the Microsoft and GitHub buttons on the login page."
+              scope="me"
+              control={<Toggle id="sso-options-toggle" checked={hideSsoOptions} onChange={setSsoVisibility} />}
+            />
+            <Row
+              id="otp-system-toggle"
+              title="Ask for an email OTP at sign-in"
+              desc="Users must enter the code sent to their email. Off: sign-in skips the OTP step."
+              scope="all"
+              control={<Toggle id="otp-system-toggle" checked={enableOtpSystem} onChange={toggleOtpSystem} />}
+            />
+          </Group>
+
+          <Group n={2} title="Customer verify page">
+            <Row
+              id="customer-scan-otp-toggle"
+              title="Ask customers for an email OTP"
+              desc="Customers must enter the code sent to their email before seeing the result. Off: no OTP step."
+              scope="all"
+              control={<Toggle id="customer-scan-otp-toggle" checked={enableCustomerScanOtp} onChange={toggleCustomerScanOtp} />}
+            />
+          </Group>
+
+          <Group n={3} title="Codes & products">
+            <Row
+              id="datamatrix-url-toggle"
+              title="Put the verify link in DataMatrix codes"
+              desc="Scanning a code with a phone opens the product verify page."
+              scope="all"
+              control={<Toggle id="datamatrix-url-toggle" checked={datamatrixUrlMode} onChange={setUrlMode} />}
+            />
+            <Row
+              id="packaging-hierarchy-toggle"
+              title="Hide packaging hierarchy in Add Product"
+              desc="Hides the shipper and pallet inputs."
+              scope="all"
+              control={<Toggle id="packaging-hierarchy-toggle" checked={hidePackagingHierarchy} onChange={togglePackagingHierarchyVisibility} />}
+            />
+            <Row
+              id="packaging-level-toggle"
+              title="Hide packaging level in Generate Codes"
+              desc="Hides the packaging level dropdown."
+              scope="all"
+              control={<Toggle id="packaging-level-toggle" checked={hidePackagingLevel} onChange={togglePackagingLevelVisibility} />}
+            />
+          </Group>
+
+          <Group n={4} title="Sidebar & dashboard">
+            <Row
+              id="mapping-code-toggle"
+              title="Hide Mapping Code in the sidebar"
+              scope="all"
+              control={<Toggle id="mapping-code-toggle" checked={hideMappingCode} onChange={toggleVisibility} />}
+            />
+            <Row
+              id="recent-serialization-toggle"
+              title="Hide recent serialization on the dashboard"
+              scope="me"
+              control={<Toggle id="recent-serialization-toggle" checked={hideRecentSerialization} onChange={toggleRecentSerialization} />}
+            />
+          </Group>
+
+          <Group n={5} title="Editing">
+            <Row
+              id="confirm-alerts-count"
+              title="Confirmations before saving a section"
+              desc="How many times a user must confirm when saving changes on an edit page."
+              scope="all"
+              control={
+                <div className="tbp sm" style={{ width: 140 }}>
+                  <SelectMenu
+                    options={CONFIRM_OPTIONS}
+                    value={String(confirmCount)}
+                    onChange={(v) => updateConfirmCount(Number(v))}
+                    placeholder="Select"
+                    ariaLabel="Confirmations before saving a section"
+                  />
+                </div>
+              }
+            />
+          </Group>
+        </div>
+
+        <p className="srcn">
+          <Info />
+          “This browser only” settings are kept in this browser, not on the server. Other users and other browsers do not see them.
+        </p>
+      </section>
+    </div>
+  );
+}

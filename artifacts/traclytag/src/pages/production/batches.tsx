@@ -1,0 +1,417 @@
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "wouter";
+import { useListBatches, getListBatchesQueryKey, useCreateBatch, useListProducts } from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import * as z from "zod";
+import { toast } from "sonner";
+import { Plus, Layers, CalendarIcon, ChevronRight, ChevronLeft, ChevronDown, ChevronUp, ChevronsUpDown, Search, Filter, Download, Loader2, X } from "lucide-react";
+import { ComboBox, DateField, toIso } from "@/components/ari/pickers";
+import { exportXlsx } from "@/lib/csv";
+import { format } from "date-fns";
+
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Calendar } from "@/components/ui/calendar";
+import { cn } from "@/lib/utils";
+
+const batchSchema = z.object({
+  productId: z.coerce.number().min(1, "Product is required"),
+  batchNumber: z.string().min(1, "Batch number is required"),
+  mfgDate: z.date({ required_error: "Manufacturing date is required" }),
+  expiryDate: z.date({ required_error: "Expiry date is required" }),
+});
+
+type SortKey = "batchNumber" | "productName" | "mfgDate" | "expiryDate" | "createdAt";
+const PER_PAGE = 10;
+const fromIsoLocal = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00`);
+
+export default function Batches() {
+  const [, setLocation] = useLocation();
+  const [filterProductId, setFilterProductId] = useState<number | undefined>();
+  const [search, setSearch] = useState("");
+  const [mfgFrom, setMfgFrom] = useState("");
+  const [mfgTo, setMfgTo] = useState("");
+  const [expiryFrom, setExpiryFrom] = useState("");
+  const [expiryTo, setExpiryTo] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+
+  // v2 presentation state (client-side sort + pagination; nothing is sent to the API)
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<1 | -1>(1);
+  const [page, setPage] = useState(1);
+  const popRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showFilters) return;
+    const onDown = (e: MouseEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as Node)) setShowFilters(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showFilters]);
+  const { data: products = [] } = useListProducts();
+  const { data: batches = [], isLoading } = useListBatches({ productId: filterProductId });
+  
+  const createBatch = useCreateBatch();
+  const queryClient = useQueryClient();
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+
+  const form = useForm<z.infer<typeof batchSchema>>({
+    resolver: zodResolver(batchSchema),
+    defaultValues: {
+      productId: undefined,
+      batchNumber: "",
+      mfgDate: undefined as any,
+      expiryDate: undefined as any,
+    },
+  });
+
+  const onSubmit = (values: z.infer<typeof batchSchema>) => {
+    const payload = {
+      productId: values.productId,
+      batchNumber: values.batchNumber,
+      mfgDate: format(values.mfgDate, "yyyy-MM-dd"),
+      expiryDate: format(values.expiryDate, "yyyy-MM-dd"),
+    };
+
+    createBatch.mutate({ data: payload as any }, {
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: getListBatchesQueryKey() });
+        toast.success("Batch created successfully");
+        setIsCreateOpen(false);
+        form.reset();
+      },
+      onError: (error: any) => {
+        toast.error(error?.data?.error || "Failed to create batch");
+      }
+    });
+  };
+
+  const activeFilterCount = [
+    Boolean(search),
+    Boolean(filterProductId),
+    Boolean(mfgFrom),
+    Boolean(mfgTo),
+    Boolean(expiryFrom),
+    Boolean(expiryTo),
+  ].filter(Boolean).length;
+
+  const clearAllFilters = () => {
+    setSearch("");
+    setFilterProductId(undefined);
+    setMfgFrom("");
+    setMfgTo("");
+    setExpiryFrom("");
+    setExpiryTo("");
+  };
+
+  const filteredBatches = batches.filter(b => {
+    const matchesSearch = !search ||
+      b.batchNumber.toLowerCase().includes(search.toLowerCase()) ||
+      (b.productName && b.productName.toLowerCase().includes(search.toLowerCase()));
+
+    const matchesProduct = !filterProductId || b.productId === filterProductId;
+
+    let matchesMfg = true;
+    if (b.mfgDate) {
+      const bDate = b.mfgDate.slice(0, 10);
+      if (mfgFrom && bDate < mfgFrom) matchesMfg = false;
+      if (mfgTo && bDate > mfgTo) matchesMfg = false;
+    } else if (mfgFrom || mfgTo) {
+      matchesMfg = false;
+    }
+
+    let matchesExpiry = true;
+    if (b.expiryDate) {
+      const eDate = b.expiryDate.slice(0, 10);
+      if (expiryFrom && eDate < expiryFrom) matchesExpiry = false;
+      if (expiryTo && eDate > expiryTo) matchesExpiry = false;
+    } else if (expiryFrom || expiryTo) {
+      matchesExpiry = false;
+    }
+
+    return matchesSearch && matchesProduct && matchesMfg && matchesExpiry;
+  });
+
+  // Status shown in the list and the export (owner decision 2026-11-23): computed in the browser from the
+  // batch expiry date — expiry before today → "Expired", otherwise "Activated". No API/DB change.
+  const todayIso = format(new Date(), "yyyy-MM-dd");
+  const isExpired = (b: any) => Boolean(b.expiryDate && String(b.expiryDate).slice(0, 10) < todayIso);
+
+  const handleExportXlsx = () => {
+    if (!filteredBatches.length) {
+      toast.error("No batch records to export");
+      return;
+    }
+    const exportData = filteredBatches.map(b => ({
+      "Batch Number": b.batchNumber,
+      "Product Name": b.productName || "-", 
+      "Mfg Date": b.mfgDate ? format(new Date(b.mfgDate), "yyyy-MM-dd") : "-",
+      "Expiry Date": b.expiryDate ? format(new Date(b.expiryDate), "yyyy-MM-dd") : "-",
+      "Status": isExpired(b) ? "EXPIRED" : "ACTIVATED",
+      "Created At": format(new Date(b.createdAt), "yyyy-MM-dd HH:mm"),
+    }));
+    const dateStr = format(new Date(), "yyyy-MM-dd");
+    exportXlsx(`batch-registry-${dateStr}.xlsx`, exportData);
+    toast.success(`Exported ${exportData.length} batch(es) to XLSX`);
+  };
+
+  // ---- v2 presentation helpers (client-side sort + pagination of the same filtered list) ----
+  const skuOf = (productId: number) => (products as any[]).find((p) => p.id === productId)?.skuId;
+  const sortedBatches = sortKey
+    ? [...filteredBatches].sort((a: any, b: any) => String(a[sortKey] ?? "").localeCompare(String(b[sortKey] ?? "")) * sortDir)
+    : filteredBatches;
+  const totalPages = Math.max(1, Math.ceil(sortedBatches.length / PER_PAGE));
+  const safePage = Math.min(page, totalPages);
+  const pageRows = sortedBatches.slice((safePage - 1) * PER_PAGE, safePage * PER_PAGE);
+  const dateFilterCount = [mfgFrom, mfgTo, expiryFrom, expiryTo].filter(Boolean).length;
+  const clearDateFilters = () => {
+    setMfgFrom("");
+    setMfgTo("");
+    setExpiryFrom("");
+    setExpiryTo("");
+  };
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      if (sortDir === 1) setSortDir(-1);
+      else {
+        setSortKey(null);
+        setSortDir(1);
+      }
+    } else {
+      setSortKey(key);
+      setSortDir(1);
+    }
+  };
+  const SortHead = ({ k, label }: { k: SortKey; label: string }) => (
+    <th aria-sort={sortKey === k ? (sortDir === 1 ? "ascending" : "descending") : undefined}>
+      <button type="button" className={cn("srt", sortKey === k && "on")} onClick={() => toggleSort(k)}>
+        {label}
+        {sortKey === k ? (sortDir === 1 ? <ChevronUp /> : <ChevronDown />) : <ChevronsUpDown />}
+      </button>
+    </th>
+  );
+  const fmtDate = (d?: string | null) => (d ? format(new Date(d), "d MMM yyyy") : "-");
+  const asDate = (s: string) => (s ? fromIsoLocal(s) : null);
+  const dateFilter = (label: string, value: string, set: (v: string) => void, bound?: { min?: string; max?: string }) => (
+    <div className="fld">
+      <label>{label}</label>
+      <DateField
+        ariaLabel={label}
+        value={asDate(value)}
+        onChange={(d) => { set(d ? toIso(d) : ""); setPage(1); }}
+        isDisabled={(d) => Boolean((bound?.min && toIso(d) < bound.min) || (bound?.max && toIso(d) > bound.max))}
+        disabledMessage={bound?.min ? "“To” can't be before “From”" : "“From” can't be after “To”"}
+      />
+    </div>
+  );
+  const chip = (label: string, value: string, clear: () => void) =>
+    value ? (
+      <span className="chip">
+        <em>{label}:</em> {fmtDate(value)}
+        <button type="button" onClick={clear} title="Remove"><X /></button>
+      </span>
+    ) : null;
+  const productOptions = [
+    { value: "all", label: "All Products", isAll: true },
+    ...(products as any[]).map((p) => ({ value: String(p.id), label: p.name, sub: p.skuId })),
+  ];
+
+  return (
+    <div className="ari-pg sheet-sc">
+      <span className="glow a" aria-hidden="true"></span>
+      <span className="glow b" aria-hidden="true"></span>
+
+      <header className="ph ent">
+        <nav className="bc" aria-label="Breadcrumb">
+          <a href="#">Production</a>
+          <ChevronRight />
+          <span>Batches</span>
+        </nav>
+        <div className="ph-r">
+          <div>
+            <h1>Batch Management</h1>
+            <p>Monitor and control production batch serialization across global factories.</p>
+          </div>
+          <div className="ph-a">
+            <button type="button" className="btn" onClick={() => setLocation("/production/batches/new")}>
+              <Plus /> Add batch
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section className="body ent">
+        <div className="tb">
+          <label className="srch">
+            <Search />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              placeholder="Search by batch no. or product name..."
+              aria-label="Search batches"
+            />
+          </label>
+          <div className="tbp">
+            <ComboBox
+              ariaLabel="Product"
+              options={productOptions}
+              value={filterProductId ? String(filterProductId) : "all"}
+              onChange={(v) => { setFilterProductId(v === "all" ? undefined : parseInt(v)); setPage(1); }}
+              placeholder="All Products"
+              searchPlaceholder="Search by name or SKU..."
+              countNoun="products"
+              countNounOne="product"
+              emptyText="No products found"
+            />
+          </div>
+          <div className="pop" ref={popRef}>
+            <button
+              type="button"
+              className={cn("btn2", (showFilters || dateFilterCount > 0) && "on")}
+              onClick={() => setShowFilters(!showFilters)}
+              title="Toggle date range filters"
+              aria-expanded={showFilters}
+            >
+              <Filter /> Date filters {dateFilterCount > 0 && <span className="cnt">{dateFilterCount}</span>}
+            </button>
+            {showFilters && (
+              <div className="popm" role="dialog" aria-label="Date range" style={{ width: 380 }}>
+                <h4>Date range</h4>
+                <div className="two">
+                  {dateFilter("Mfg date from", mfgFrom, setMfgFrom, { max: mfgTo || undefined })}
+                  {dateFilter("Mfg date to", mfgTo, setMfgTo, { min: mfgFrom || undefined })}
+                </div>
+                <div className="two">
+                  {dateFilter("Expiry date from", expiryFrom, setExpiryFrom, { max: expiryTo || undefined })}
+                  {dateFilter("Expiry date to", expiryTo, setExpiryTo, { min: expiryFrom || undefined })}
+                </div>
+                <div className="pf">
+                  {dateFilterCount > 0 ? (
+                    <button type="button" className="lnk" onClick={clearDateFilters}><X /> Clear All Filters</button>
+                  ) : (
+                    <span />
+                  )}
+                  <button type="button" className="btn" style={{ height: 36 }} onClick={() => setShowFilters(false)}>Done</button>
+                </div>
+              </div>
+            )}
+          </div>
+          <span className="sp" />
+          <button type="button" className="btn2" onClick={handleExportXlsx} title={`Export ${filteredBatches.length} filtered batch(es) to XLSX`}>
+            <Download /> <span>Export XLSX ({filteredBatches.length})</span>
+          </button>
+        </div>
+
+        {dateFilterCount > 0 && (
+          <div className="chips">
+            {chip("Mfg from", mfgFrom, () => setMfgFrom(""))}
+            {chip("Mfg to", mfgTo, () => setMfgTo(""))}
+            {chip("Expiry from", expiryFrom, () => setExpiryFrom(""))}
+            {chip("Expiry to", expiryTo, () => setExpiryTo(""))}
+            <button type="button" className="lnk" onClick={clearDateFilters}><X /> Clear All Filters</button>
+          </div>
+        )}
+
+        <div className="tw">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <SortHead k="batchNumber" label="Batch no." />
+                <SortHead k="productName" label="Product" />
+                <SortHead k="mfgDate" label="Mfg date" />
+                <SortHead k="expiryDate" label="Expiry date" />
+                <th>Status</th>
+                <SortHead k="createdAt" label="Created" />
+              </tr>
+            </thead>
+            <tbody>
+              {isLoading ? (
+                Array.from({ length: 8 }).map((_, i) => (
+                  <tr key={i} aria-hidden="true">
+                    <td><span className="sk" style={{ width: 150 }} /></td>
+                    <td><div className="nm"><div><span className="sk" style={{ width: 180 }} /><span className="sk" style={{ width: 80, height: 8, marginTop: 8 }} /></div></div></td>
+                    <td><span className="sk" style={{ width: 90 }} /></td>
+                    <td><span className="sk" style={{ width: 90 }} /></td>
+                    <td><span className="sk" style={{ width: 70 }} /></td>
+                    <td><span className="sk" style={{ width: 110 }} /></td>
+                  </tr>
+                ))
+              ) : batches.length === 0 && activeFilterCount === 0 ? (
+                <tr>
+                  <td colSpan={6} className="et">
+                    <div className="empty">
+                      <div className="ei"><Layers /></div>
+                      <p>No batches yet</p>
+                      <span>Create a batch for a product to start generating codes.</span>
+                      <button type="button" className="btn" onClick={() => setLocation("/production/batches/new")}><Plus /> Add batch</button>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredBatches.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="et">
+                    <div className="empty">
+                      <div className="ei g"><Search /></div>
+                      <p>No batches found matching criteria</p>
+                      <span>Try a different search or remove a filter.</span>
+                      <button type="button" className="btn2" onClick={clearAllFilters}><X /> Clear filters</button>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                pageRows.map((batch: any) => {
+                  const expired = isExpired(batch);
+                  const sku = skuOf(batch.productId);
+                  return (
+                    <tr key={batch.id}>
+                      <td><span className="bno">{batch.batchNumber}</span></td>
+                      <td>
+                        <div className="nm">
+                          <div>
+                            <b>{batch.productName || "-"}</b>
+                            {sku && <span className="sku">{sku}</span>}
+                          </div>
+                        </div>
+                      </td>
+                      <td>{fmtDate(batch.mfgDate)}</td>
+                      <td className={expired ? "exd" : undefined}>{fmtDate(batch.expiryDate)}</td>
+                      <td>{expired ? <span className="pill bad">Expired</span> : <span className="pill ok">Activated</span>}</td>
+                      <td><span className="muted">{format(new Date(batch.createdAt), "d MMM yyyy, HH:mm")}</span></td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+
+          {!isLoading && filteredBatches.length > 0 && (
+            <div className="pgr">
+              <span>
+                Showing <b>{(safePage - 1) * PER_PAGE + 1}–{Math.min(sortedBatches.length, safePage * PER_PAGE)}</b> of <b>{sortedBatches.length}</b> batches
+              </span>
+              <div className="pgb">
+                <button type="button" className="pgn" disabled={safePage === 1} onClick={() => setPage(safePage - 1)} title="Previous"><ChevronLeft /></button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+                  <button type="button" key={n} className={cn("pgn", n === safePage && "on")} onClick={() => setPage(n)} aria-current={n === safePage ? "page" : undefined}>{n}</button>
+                ))}
+                <button type="button" className="pgn" disabled={safePage === totalPages} onClick={() => setPage(safePage + 1)} title="Next"><ChevronRight /></button>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Technical footnote (static "System Status: Optimal", "Last Sync: 2m ago", "© 2026 TracelyTag Systems Inc.") — hidden in redesign. */}
+    </div>
+  );
+}
+
