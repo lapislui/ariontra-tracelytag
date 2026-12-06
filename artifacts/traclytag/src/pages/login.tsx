@@ -448,9 +448,13 @@ export default function Login() {
           setOtpRequired(true);
           setTempUserId(data.userId);
           setUserEmail(data.email);
-          setSimulatedOtp(data.otpCode);
+          setSimulatedOtp(data.otpCode || "");
           setTimer(300);
-          toast.info(`OTP sent! (Simulated: ${data.otpCode})`);
+          toast.info(
+            data.otpCode
+              ? `OTP sent! (Simulated: ${data.otpCode})`
+              : `Verification code sent to ${maskEmail(data.email)}`,
+          );
           return;
         }
         if (values.location) {
