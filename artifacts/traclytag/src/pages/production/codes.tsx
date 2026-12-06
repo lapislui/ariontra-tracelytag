@@ -1178,7 +1178,16 @@ export default function Codes() {
 
       {/* dialog modal for View Batch QR Codes */}
       <Dialog open={viewCodesDialogOpen} onOpenChange={setViewCodesDialogOpen}>
-        <DialogContent className="ari-pg ari-dlg sm:max-w-[1100px] w-[calc(100vw-56px)] max-h-[88vh] flex flex-col p-0 gap-0 overflow-hidden rounded-[18px] border-0">
+        <DialogContent
+          className="ari-pg ari-dlg max-w-none max-h-[88vh] flex flex-col p-0 gap-0 overflow-hidden rounded-[18px] border-0 transition-[width,max-width] duration-200"
+          style={{
+            width:
+              viewMode === "list"
+                ? "min(960px, calc(100vw - 48px))"
+                : `min(${Math.max(580, gridCols * 260 + 80)}px, calc(100vw - 48px))`,
+            maxWidth: "calc(100vw - 48px)",
+          }}
+        >
           <DialogHeader className="dlg-h text-left space-y-0">
             <div>
               <DialogTitle asChild>
@@ -1228,14 +1237,10 @@ export default function Codes() {
                 No codes found in this batch.
               </div>
             ) : viewMode === "grid" ? (
-              <div className={`grid gap-4 ${
-                gridCols === 1 ? "grid-cols-1" :
-                gridCols === 2 ? "grid-cols-2" :
-                gridCols === 3 ? "grid-cols-3" :
-                gridCols === 4 ? "grid-cols-4" :
-                gridCols === 5 ? "grid-cols-5" :
-                "grid-cols-6"
-              }`}>
+              <div
+                className="grid gap-4"
+                style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(220px, 1fr))` }}
+              >
                 {viewCodesList.map((code) => {
                   const parsedCode = parseGs1Raw(code.rawString);
                   const serialVal = parsedCode.serial || code.serialNumber || (code.rawString && !code.rawString.startsWith("00") && !code.rawString.startsWith("(01)") && !code.rawString.startsWith("INVALID_") ? code.rawString : "");
