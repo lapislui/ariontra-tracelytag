@@ -66834,7 +66834,8 @@ router2.post("/auth/register", async (req, res) => {
       email,
       phone: phone ?? null,
       passwordHash,
-      role: "client_admin",
+      role: "admin",
+      // owner decision 2026-11-28: the person who signs up owns the company (was "client_admin" = Manager)
       companyId: company.id
     }).returning();
     if (!user) {
@@ -67293,7 +67294,8 @@ router2.post("/auth/passkey/register-verify", async (req, res) => {
         email,
         phone: null,
         passwordHash,
-        role: "client_admin",
+        role: "admin",
+        // owner decision 2026-11-28: the person who signs up owns the company (was "client_admin" = Manager)
         companyId: company.id
       }).returning();
       if (!newUser) throw new Error("Failed to create user");
@@ -67937,7 +67939,8 @@ router3.get("/companies", async (req, res) => {
 });
 router3.post(
   "/companies",
-  requireRole("master", "super_master", "admin"),
+  requireRole("master", "super_master"),
+  // owner 2026-11-28: admins only edit their own company (an admin could create a company it could never see),
   async (req, res) => {
     const parsed = CreateCompanyBody.safeParse(req.body);
     if (!parsed.success) {
@@ -68035,7 +68038,8 @@ router3.put(
 );
 router3.delete(
   "/companies/:id",
-  requireRole("master", "super_master", "admin"),
+  requireRole("super_master"),
+  // owner 2026-11-28: deleting a company deletes all its data; super master only,
   async (req, res) => {
     const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const id = parseInt(raw ?? "", 10);
@@ -68190,7 +68194,13 @@ router4.put("/users/profile", requireAuth, async (req, res) => {
     res.status(500).json({ error: err.message || "Failed to update profile" });
   }
 });
-router4.use("/users", requireAuth, requireModule("users"));
+router4.use("/users", requireAuth, requireModule("users"), (req, res, next) => {
+  if (req.user.role === "client_admin" || req.user.role === "operator") {
+    res.status(403).json({ error: "Forbidden: only admins can manage users" });
+    return;
+  }
+  next();
+});
 router4.get("/users", async (req, res) => {
   const rows = await db.select({
     id: usersTable.id,
@@ -68311,6 +68321,10 @@ router4.put("/users/:id", async (req, res) => {
       }
     }
     if (req.user.role !== "master" && req.user.role !== "super_master") {
+      if (parsed.data.companyId !== void 0 && parsed.data.companyId !== req.user.companyId) {
+        res.status(403).json({ error: "Forbidden: Cannot move users to another company" });
+        return;
+      }
       const allowed = req.user.companyId ? targetUser.companyId === req.user.companyId : targetUser.id === req.user.id;
       if (!allowed) {
         res.status(403).json({ error: "Forbidden: Cannot edit users outside your company" });
